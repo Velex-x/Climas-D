@@ -1044,6 +1044,7 @@
         const schedulesByDevice = {}; // { [id]: { lunes: [], martes: [], miercoles: [], jueves: [], viernes: [] } }
         const lastSentCommandIds = {};
         const pendingByDevice = {};
+        const dirtyByDevice = {};
         const toastTimers = {};
         const cardRefs = {};
         const scheduleTabRefs = {};
@@ -1383,6 +1384,8 @@
             ref.statusText.classList.add('text-rose-700', 'dark:text-rose-400');
           } else if (variant === 'syncing') {
             ref.statusText.classList.add('text-sky-700', 'dark:text-sky-400');
+          } else if (variant === 'pending') {
+            ref.statusText.classList.add('text-amber-600', 'dark:text-amber-400');
           } else {
             ref.statusText.classList.add('text-slate-500', 'dark:text-slate-400');
           }
@@ -1391,6 +1394,11 @@
             toastTimers[deviceId] = setTimeout(() => {
               const currentRef = cardRefs[deviceId];
               if (!currentRef) return;
+              if (dirtyByDevice[deviceId]) {
+                currentRef.statusText.textContent = 'Sin enviar';
+                currentRef.statusText.className = 'text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap transition-opacity duration-200';
+                return;
+              }
               const st = ensureDeviceState(deviceId);
               currentRef.statusText.textContent = st.comando_id ? 'Sincronizado' : 'Listo';
               currentRef.statusText.className = 'text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap transition-opacity duration-200';
@@ -1586,6 +1594,18 @@
               </div>
             </button>
 
+            <button
+              type="button"
+              data-role="send-btn"
+              class="w-full min-h-[44px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+            >
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="22" y1="2" x2="11" y2="13" />
+                <polygon points="22 2 15 22 11 13 2 9 22 2" />
+              </svg>
+              <span data-role="send-label">Enviar</span>
+            </button>
+
             <div class="pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 min-h-[36px]">
               <button
                 type="button"
@@ -1632,6 +1652,8 @@
             swingLabel: card.querySelector('[data-role="swing-label"]'),
             swingTrack: card.querySelector('[data-role="swing-track"]'),
             swingThumb: card.querySelector('[data-role="swing-thumb"]'),
+            sendBtn: card.querySelector('[data-role="send-btn"]'),
+            sendLabel: card.querySelector('[data-role="send-label"]'),
             scheduleJumpBtn: card.querySelector('[data-role="schedule-jump-btn"]'),
             rutaIr: card.querySelector('[data-role="ruta-ir"]'),
             statusText: card.querySelector('[data-role="status-text"]'),
@@ -1643,7 +1665,7 @@
           refs.powerBtn.addEventListener('click', () => {
             const st = ensureDeviceState(id);
             st.encendido = !st.encendido;
-            sendDeviceUpdate(id);
+            stageDeviceChange(id);
           });
 
           refs.brandBtns.forEach((btn) => {
@@ -1652,7 +1674,7 @@
               if (!VALID_BRANDS.includes(selectedBrand)) return;
               const st = ensureDeviceState(id);
               st.marca = selectedBrand;
-              sendDeviceUpdate(id);
+              stageDeviceChange(id);
             });
           });
 
@@ -1660,14 +1682,14 @@
             const st = ensureDeviceState(id);
             if (st.temperatura <= TEMP_MIN) return;
             st.temperatura = clampTemp(st.temperatura - 1);
-            sendDeviceUpdate(id);
+            stageDeviceChange(id);
           });
 
           refs.tempUp.addEventListener('click', () => {
             const st = ensureDeviceState(id);
             if (st.temperatura >= TEMP_MAX) return;
             st.temperatura = clampTemp(st.temperatura + 1);
-            sendDeviceUpdate(id);
+            stageDeviceChange(id);
           });
 
           refs.fanBtns.forEach((btn) => {
@@ -1676,13 +1698,17 @@
               if (!VALID_FANS.includes(selectedFan)) return;
               const st = ensureDeviceState(id);
               st.fan = selectedFan;
-              sendDeviceUpdate(id);
+              stageDeviceChange(id);
             });
           });
 
           refs.swingBtn.addEventListener('click', () => {
             const st = ensureDeviceState(id);
             st.swing = st.swing === 'swing_on' ? 'swing_off' : 'swing_on';
+            stageDeviceChange(id);
+          });
+
+          refs.sendBtn.addEventListener('click', () => {
             sendDeviceUpdate(id);
           });
 
@@ -1851,16 +1877,39 @@
               'w-4 h-4 rounded-full bg-white dark:bg-slate-200 shadow-sm transition-transform duration-200 translate-x-0';
           }
 
+          const isDirty = Boolean(dirtyByDevice[deviceId]);
+          const isSending = (pendingByDevice[deviceId] || 0) > 0;
+          ref.sendBtn.disabled = isSending;
+          if (isSending) {
+            ref.sendLabel.textContent = 'Enviando...';
+            ref.sendBtn.className =
+              'w-full min-h-[44px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 bg-sky-600/80 border-sky-600 text-white opacity-80 cursor-wait';
+          } else if (isDirty) {
+            ref.sendLabel.textContent = 'Enviar cambios';
+            ref.sendBtn.className =
+              'w-full min-h-[44px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 bg-sky-600 hover:bg-sky-500 border-sky-600 text-white shadow-[0_6px_18px_-6px_rgba(2,132,199,0.55)] dark:bg-sky-500 dark:hover:bg-sky-400 dark:border-sky-400 dark:text-slate-950';
+          } else {
+            ref.sendLabel.textContent = 'Enviar';
+            ref.sendBtn.className =
+              'w-full min-h-[44px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 glass-control text-slate-700 dark:text-slate-200';
+          }
+
           ref.rutaIr.textContent = rutaIR;
           ref.rutaIr.title = rutaIR;
 
           updateGlobalCounters();
         }
 
+        function stageDeviceChange(deviceId) {
+          dirtyByDevice[deviceId] = true;
+          renderCard(deviceId);
+          showCardToast(deviceId, 'Sin enviar', 'pending');
+        }
+
         // --- Sincronización de estado manual con Firebase ---
         async function fetchSingleDevice(deviceId) {
           const ref = cardRefs[deviceId];
-          if (ref && !pendingByDevice[deviceId]) {
+          if (ref && !pendingByDevice[deviceId] && !dirtyByDevice[deviceId]) {
             showCardToast(deviceId, 'Cargando...', 'syncing');
           }
 
@@ -1883,6 +1932,7 @@
             };
             deviceStates[deviceId] = { ...defaultPayload };
             lastSentCommandIds[deviceId] = comandoId;
+            dirtyByDevice[deviceId] = false;
             renderCard(deviceId);
 
             const initRes = await fetch(getDeviceUrl(deviceId), {
@@ -1898,7 +1948,7 @@
 
           const sanitized = sanitizeRemoteData(data);
           if (sanitized) {
-            if (!pendingByDevice[deviceId]) {
+            if (!pendingByDevice[deviceId] && !dirtyByDevice[deviceId]) {
               deviceStates[deviceId] = sanitized;
               renderCard(deviceId);
               showCardToast(deviceId, 'Sincronizado', 'idle');
@@ -1921,6 +1971,7 @@
           setSyncStatus('syncing', 'Sincronizando...');
           if (isManualRefresh) {
             els.refreshIcon.classList.add('rotate-180');
+            Object.keys(dirtyByDevice).forEach((key) => delete dirtyByDevice[key]);
           }
 
           const devicePromises = devices.map((device) => fetchSingleDevice(device.id));
@@ -1949,7 +2000,6 @@
           const comandoId = Date.now();
           lastSentCommandIds[deviceId] = comandoId;
           st.comando_id = comandoId;
-          renderCard(deviceId);
 
           const payload = {
             comando_id: comandoId,
@@ -1960,7 +2010,9 @@
             fan: st.fan,
           };
 
+          dirtyByDevice[deviceId] = false;
           pendingByDevice[deviceId] = (pendingByDevice[deviceId] || 0) + 1;
+          renderCard(deviceId);
           setSyncStatus('syncing', 'Enviando...');
           showCardToast(deviceId, 'Enviando...', 'syncing');
 
@@ -1980,12 +2032,14 @@
             setSyncStatus('online', 'Sincronizado');
             showCardToast(deviceId, 'Señal enviada', 'success');
           } catch (error) {
+            dirtyByDevice[deviceId] = true;
             setSyncStatus('error', 'Error de envío');
             showError(`Error al actualizar /dispositivos/${deviceId}.json en Firebase.`);
             showCardToast(deviceId, 'Error al enviar', 'error');
             console.error(`Error en PATCH para ${deviceId}:`, error);
           } finally {
             pendingByDevice[deviceId] = Math.max(0, (pendingByDevice[deviceId] || 1) - 1);
+            renderCard(deviceId);
           }
         }
 
@@ -2011,9 +2065,10 @@
 
               if (
                 pendingByDevice[deviceId] > 0 ||
+                dirtyByDevice[deviceId] ||
                 (sanitized.comando_id && sanitized.comando_id === lastSentCommandIds[deviceId])
               ) {
-                // Aun cuando comando_id coincida con el último enviado, actualizar telemetría del ESP32
+                // Aun cuando comando_id coincida o haya cambios locales sin enviar, actualizar telemetría del ESP32
                 const current = ensureDeviceState(deviceId);
                 current.ultima_conexion = sanitized.ultima_conexion;
                 current.online = sanitized.online;
@@ -2776,6 +2831,7 @@
             delete schedulesByDevice[id];
             delete lastSentCommandIds[id];
             delete pendingByDevice[id];
+            delete dirtyByDevice[id];
             if (toastTimers[id]) {
               clearTimeout(toastTimers[id]);
               delete toastTimers[id];
