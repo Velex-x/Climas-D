@@ -812,7 +812,7 @@
               required
               class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 font-mono text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
             />
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+            <p id="input-device-id-help" class="text-[11px] text-slate-500 dark:text-slate-400">
               Solo letras minúsculas, números, guiones y guion bajo.
             </p>
           </div>
@@ -1050,6 +1050,7 @@
         const scheduleTabRefs = {};
 
         let eventSource = null;
+        let namesEventSource = null;
         let fallbackPollTimer = null;
         let onlineCheckTimer = null;
         let scheduleStatusTimer = null;
@@ -1110,6 +1111,7 @@
           deviceForm: document.getElementById('device-form'),
           inputDeviceName: document.getElementById('input-device-name'),
           inputDeviceId: document.getElementById('input-device-id'),
+          inputDeviceIdHelp: document.getElementById('input-device-id-help'),
           modalError: document.getElementById('modal-error'),
           // Modal Copiar Horarios
           copyModal: document.getElementById('copy-modal'),
@@ -1293,6 +1295,75 @@
           return `${FIREBASE_BASE_URL}/horarios/${deviceId}/${dayKey}.json`;
         }
 
+        function getDeviceNamesUrl() {
+          return `${FIREBASE_BASE_URL}/nombres_equipos.json`;
+        }
+
+        function getDeviceNameUrl(deviceId) {
+          return `${FIREBASE_BASE_URL}/nombres_equipos/${deviceId}.json`;
+        }
+
+        function applyRemoteDeviceNamesMap(namesMap) {
+          if (!namesMap || typeof namesMap !== 'object') return;
+          let changed = false;
+
+          devices.forEach((dev) => {
+            const rawName = namesMap[dev.id];
+            if (typeof rawName !== 'string') return;
+            const cleanName = rawName.trim().slice(0, 32);
+            if (cleanName && cleanName !== dev.nombre) {
+              dev.nombre = cleanName;
+              changed = true;
+              renderCard(dev.id);
+            }
+          });
+
+          if (changed) {
+            saveDevicesToStorage();
+            renderScheduleDeviceTabs();
+          }
+        }
+
+        async function fetchDeviceNames() {
+          const response = await fetch(getDeviceNamesUrl(), {
+            method: 'GET',
+            cache: 'no-store',
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status} al leer nombres de equipos`);
+          }
+
+          const data = await response.json();
+          if (data && typeof data === 'object') {
+            applyRemoteDeviceNamesMap(data);
+          }
+        }
+
+        async function saveDeviceNameToFirebase(deviceId, nombre) {
+          setSyncStatus('syncing', 'Guardando nombre...');
+          try {
+            const response = await fetch(getDeviceNameUrl(deviceId), {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(nombre),
+            });
+
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+            hideError();
+            setSyncStatus('online', 'Sincronizado');
+            showCardToast(deviceId, 'Nombre guardado', 'success');
+          } catch (error) {
+            setSyncStatus('error', 'Error al guardar');
+            showError(`No se pudo guardar el nombre de ${deviceId} en Firebase.`);
+            showCardToast(deviceId, 'Error al guardar', 'error');
+            console.error(`Error al guardar /nombres_equipos/${deviceId}.json:`, error);
+          }
+        }
+
         function obtenerRutaIR(currentState) {
           if (!currentState.encendido) {
             return '/climas/' + currentState.marca + '/apagar';
@@ -1421,8 +1492,8 @@
                   <button
                     type="button"
                     data-role="edit-btn"
-                    aria-label="Editar equipo"
-                    title="Editar equipo"
+                    aria-label="Cambiar nombre del equipo"
+                    title="Cambiar nombre del equipo"
                     class="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
                   >
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1821,6 +1892,7 @@
           const rutaIR = obtenerRutaIR(st);
 
           ref.card.classList.toggle('glass-panel-on', isOn);
+          ref.card.setAttribute('aria-label', `Control para ${device.nombre}`);
           ref.title.textContent = device.nombre;
           ref.subtitle.textContent = `${device.id} · ${isOn ? 'Activo' : 'En espera'}`;
           updateCardOnlineStatus(deviceId);
@@ -1975,7 +2047,7 @@
           }
 
           const devicePromises = devices.map((device) => fetchSingleDevice(device.id));
-          const tasks = [...devicePromises];
+          const tasks = [...devicePromises, fetchDeviceNames()];
           if (selectedScheduleDeviceId) {
             tasks.push(fetchDeviceSchedules(selectedScheduleDeviceId));
           }
@@ -2047,6 +2119,10 @@
           if (eventSource) {
             eventSource.close();
             eventSource = null;
+          }
+          if (namesEventSource) {
+            namesEventSource.close();
+            namesEventSource = null;
           }
 
           if (typeof EventSource === 'undefined') {
@@ -2139,6 +2215,49 @@
             };
           } catch (_err) {
             startFallbackPolling();
+          }
+
+          try {
+            namesEventSource = new EventSource(getDeviceNamesUrl());
+
+            namesEventSource.addEventListener('put', (event) => {
+              if (!event.data) return;
+              try {
+                const parsed = JSON.parse(event.data);
+                const path = parsed.path || '/';
+                if (path === '/' && parsed.data && typeof parsed.data === 'object') {
+                  applyRemoteDeviceNamesMap(parsed.data);
+                } else {
+                  const segments = path.split('/').filter(Boolean);
+                  if (segments.length === 1 && typeof parsed.data === 'string') {
+                    applyRemoteDeviceNamesMap({ [segments[0]]: parsed.data });
+                  }
+                }
+              } catch (err) {
+                console.warn('Error al procesar evento put de nombres:', err);
+              }
+            });
+
+            namesEventSource.addEventListener('patch', (event) => {
+              if (!event.data) return;
+              try {
+                const parsed = JSON.parse(event.data);
+                if ((parsed.path || '/') === '/' && parsed.data && typeof parsed.data === 'object') {
+                  applyRemoteDeviceNamesMap(parsed.data);
+                }
+              } catch (err) {
+                console.warn('Error al procesar evento patch de nombres:', err);
+              }
+            });
+
+            namesEventSource.onerror = () => {
+              if (namesEventSource) {
+                namesEventSource.close();
+                namesEventSource = null;
+              }
+            };
+          } catch (_err) {
+            // La sincronización periódica y manual también actualiza los nombres
           }
         }
 
@@ -2659,15 +2778,23 @@
           if (mode === 'edit' && editingDeviceId) {
             const current = devices.find((d) => d.id === editingDeviceId);
             if (!current) return;
-            els.modalTitle.textContent = 'Editar equipo';
+            els.modalTitle.textContent = 'Cambiar nombre del equipo';
             els.inputDeviceName.value = current.nombre;
             els.inputDeviceId.value = current.id;
+            els.inputDeviceId.readOnly = true;
+            els.inputDeviceId.disabled = true;
+            els.inputDeviceId.classList.add('opacity-65', 'cursor-not-allowed');
+            els.inputDeviceIdHelp.textContent = 'El ID del dispositivo (ej. clima_uno) se mantiene fijo para todos.';
             idEditedManually = true;
             els.btnDeleteDevice.classList.remove('hidden');
           } else {
             els.modalTitle.textContent = 'Agregar nuevo equipo';
             els.inputDeviceName.value = '';
             els.inputDeviceId.value = '';
+            els.inputDeviceId.readOnly = false;
+            els.inputDeviceId.disabled = false;
+            els.inputDeviceId.classList.remove('opacity-65', 'cursor-not-allowed');
+            els.inputDeviceIdHelp.textContent = 'Solo letras minúsculas, números, guiones y guion bajo.';
             idEditedManually = false;
             els.btnDeleteDevice.classList.add('hidden');
           }
@@ -2692,6 +2819,7 @@
         });
 
         els.inputDeviceId.addEventListener('input', () => {
+          if (modalMode === 'edit') return;
           idEditedManually = true;
           els.inputDeviceId.value = sanitizeDeviceId(els.inputDeviceId.value);
         });
@@ -2699,18 +2827,18 @@
         els.deviceForm.addEventListener('submit', (e) => {
           e.preventDefault();
           const nombre = els.inputDeviceName.value.trim();
-          const id = sanitizeDeviceId(els.inputDeviceId.value);
 
           if (!nombre) {
             showModalError('Ingresa un nombre visible para el equipo.');
             return;
           }
-          if (!id) {
-            showModalError('Ingresa un ID válido (letras minúsculas, números o guion bajo).');
-            return;
-          }
 
           if (modalMode === 'add') {
+            const id = sanitizeDeviceId(els.inputDeviceId.value);
+            if (!id) {
+              showModalError('Ingresa un ID válido (letras minúsculas, números o guion bajo).');
+              return;
+            }
             if (devices.some((d) => d.id === id)) {
               showModalError(`Ya existe un equipo con el ID "${id}".`);
               return;
@@ -2723,6 +2851,7 @@
             closeDeviceModal();
             renderAllCardsGrid();
             renderSchedulesUI();
+            saveDeviceNameToFirebase(id, nombre);
             fetchSingleDevice(id).catch((err) => {
               console.error(err);
               showError(`No se pudo cargar /dispositivos/${id}.json.`);
@@ -2730,27 +2859,13 @@
           } else {
             const currentIdx = devices.findIndex((d) => d.id === editingDeviceId);
             if (currentIdx === -1) return;
-            const duplicate = devices.some((d, idx) => idx !== currentIdx && d.id === id);
-            if (duplicate) {
-              showModalError(`Ya existe otro equipo con el ID "${id}".`);
-              return;
-            }
-            const oldId = devices[currentIdx].id;
-            const idChanged = oldId !== id;
+            const id = devices[currentIdx].id;
             devices[currentIdx] = { id, nombre };
-            if (selectedScheduleDeviceId === oldId) {
-              selectedScheduleDeviceId = id;
-            }
             saveDevicesToStorage();
             closeDeviceModal();
-            renderAllCardsGrid();
-            renderSchedulesUI();
-            if (idChanged) {
-              Promise.allSettled([
-                fetchSingleDevice(id),
-                fetchDeviceSchedules(id),
-              ]);
-            }
+            renderCard(id);
+            renderScheduleDeviceTabs();
+            saveDeviceNameToFirebase(id, nombre);
           }
         });
 
@@ -2853,6 +2968,7 @@
                 idsToRemove.flatMap((id) => [
                   fetch(getDeviceUrl(id), { method: 'DELETE' }),
                   fetch(getSchedulesDeviceUrl(id), { method: 'DELETE' }),
+                  fetch(getDeviceNameUrl(id), { method: 'DELETE' }),
                 ])
               );
               hideError();
